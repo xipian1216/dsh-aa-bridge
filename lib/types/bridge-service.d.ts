@@ -57,6 +57,7 @@ export declare class AgentsAnywhereBridgeService extends Service implements Loop
     private initialize;
     private publishCatalogs;
     private notify;
+    private runBackground;
     private shutdownCore;
     private validateStateRoot;
     private requireCatalogs;

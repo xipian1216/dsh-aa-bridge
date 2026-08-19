@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -50,4 +50,56 @@ describe('loopback bridge server', () => {
       await rm(root, { recursive: true })
     }
   })
+
+  it('rejects a second live endpoint owner without replacing its descriptor', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'aa-bridge-live-owner-'))
+    const first = serverFor(root)
+    const second = serverFor(root)
+    try {
+      const endpoint = await first.start()
+      const descriptor = await readFile(first.endpointPath, 'utf8')
+      await expect(second.start()).rejects.toThrow(`already owned by live process ${process.pid}`)
+      expect(await readFile(first.endpointPath, 'utf8')).toBe(descriptor)
+      expect(JSON.parse(descriptor)).toMatchObject({ token: endpoint.token, pid: process.pid })
+    } finally {
+      await second.stop()
+      await first.stop()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('reclaims a confirmed stale descriptor and supports repeated disposal', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'aa-bridge-stale-owner-'))
+    const server = serverFor(root)
+    await writeFile(server.endpointPath, `${JSON.stringify({
+      version: 1,
+      host: '127.0.0.1',
+      port: 1,
+      token: 'stale-token',
+      pid: 2_147_483_647,
+    })}\n`, { mode: 0o600 })
+    try {
+      const endpoint = await server.start()
+      expect(JSON.parse(await readFile(server.endpointPath, 'utf8'))).toMatchObject({
+        token: endpoint.token,
+        pid: process.pid,
+      })
+      await server.stop()
+      await server.stop()
+      await expect(stat(server.endpointPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await server.stop()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 })
+
+function serverFor(root: string): LoopbackJsonRpcServer {
+  return new LoopbackJsonRpcServer(root, 4096, {
+    request: (frame: JsonRpcRequest) => Promise.resolve({ method: frame.method }),
+    notification: (_frame: JsonRpcNotification) => Promise.resolve(),
+    eof: () => Promise.resolve(),
+    fatal: () => Promise.resolve(),
+    disconnected: () => Promise.resolve(),
+  })
+}

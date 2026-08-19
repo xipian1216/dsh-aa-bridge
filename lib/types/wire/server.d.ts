@@ -27,13 +27,14 @@ export declare class LoopbackJsonRpcServer {
      * @param handler - Bridge request dispatcher and connection lifecycle owner.
      */
     constructor(stateRoot: string, maxFrameBytes: number, handler: LoopbackServerHandler);
-    /** Bind an ephemeral loopback port and atomically publish its authenticated descriptor. */
+    /** Bind an ephemeral loopback port and exclusively publish its authenticated descriptor. */
     start(): Promise<BridgeEndpoint>;
     /** Send one notification to the initialized Connector connection. */
     notify(method: string, params: Record<string, unknown>): Promise<void>;
     /** Stop accepting connections, close the active client, and remove this exact descriptor. */
     stop(): Promise<void>;
     private accept;
+    private publishEndpoint;
     private request;
     private notification;
     private fatal;

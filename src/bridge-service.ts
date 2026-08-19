@@ -36,7 +36,7 @@ import {
 } from './wire/validation.js'
 
 const MAX_FRAME_BYTES = 32 * 1024 * 1024
-const BRIDGE_VERSION = '0.1.0'
+const BRIDGE_VERSION = (createRequire(import.meta.url)('../package.json') as { version: string }).version
 const RUNTIME_CAPABILITIES_REVISION = 1
 const DSH_RUNTIME_VERSION = (createRequire(import.meta.url)('@deepseek-ai/dsh-agent/package.json') as { version: string }).version
 
@@ -135,49 +135,59 @@ export class AgentsAnywhereBridgeService extends Service implements LoopbackServ
 
   /** Validate composition, register reversible resources, and start the loopback endpoint. */
   async [Service.init](): Promise<void> {
-    await this.validateStateRoot()
-    await this.metadata.initialize()
-    await this.ctx.sessionPersistence.listSnapshots()
-    const catalogs = new CatalogManager(this.ctx, this.metadata)
-    await catalogs.refresh()
-    this.catalogs = catalogs
-    const sessions = new SessionManager(
-      this.ctx,
-      this.metadata,
-      catalogs,
-      this.config.maxListLimit,
-      this.config.maxCommandLimit,
-      (method, params) => this.notify(method, params),
-      () => undefined,
-      () => undefined,
-    )
-    const interactions = new InteractionManager(
-      this.ctx,
-      this.config.maxPendingInteractions,
-      agent => sessions.controllerForAgent(agent),
-      notice => this.notify('notice.upsert', notice as unknown as Record<string, unknown>),
-      () => undefined,
-    )
-    sessions.setInteractions(interactions)
-    this.sessions = sessions
-    this.interactions = interactions
-    const disposeObservers = sessions.registerObservers()
-    const disposeInteractions = interactions.register()
-    const disposeCatalog = this.ctx.on('llm/adapters-updated', async () => {
-      const snapshot = await catalogs.refresh()
-      await this.publishCatalogs(snapshot)
-    })
-    this.disposeRegistrations = once(() => {
-      disposeCatalog()
-      disposeObservers()
-      disposeInteractions()
-    })
-    const endpoint = new LoopbackJsonRpcServer(this.config.stateRoot, this.config.maxFrameBytes, this)
-    await endpoint.start()
-    this.endpoint = endpoint
     this.ctx.effect(() => async () => {
       await this.shutdownCore('service-dispose')
     }, 'agentsAnywhereBridge.lifecycle()')
+    try {
+      await this.validateStateRoot()
+      await this.metadata.initialize()
+      await this.ctx.sessionPersistence.listSnapshots()
+      const catalogs = new CatalogManager(this.ctx, this.metadata)
+      await catalogs.refresh()
+      this.catalogs = catalogs
+      const sessions = new SessionManager(
+        this.ctx,
+        this.metadata,
+        catalogs,
+        this.config.maxListLimit,
+        this.config.maxCommandLimit,
+        (method, params) => this.notify(method, params),
+        () => undefined,
+        () => undefined,
+      )
+      const interactions = new InteractionManager(
+        this.ctx,
+        this.config.maxPendingInteractions,
+        agent => sessions.controllerForAgent(agent),
+        notice => this.notify('notice.upsert', notice as unknown as Record<string, unknown>),
+        () => undefined,
+      )
+      sessions.setInteractions(interactions)
+      this.sessions = sessions
+      this.interactions = interactions
+      const registrations: Array<() => void> = []
+      this.disposeRegistrations = once(() => {
+        for (const dispose of registrations.splice(0).reverse()) {
+          try {
+            dispose()
+          } catch (error: unknown) {
+            this.ctx.logger.warn(`Agents Anywhere bridge registration cleanup failed: ${errorMessage(error)}`)
+          }
+        }
+      })
+      registrations.push(sessions.registerObservers())
+      registrations.push(interactions.register())
+      registrations.push(this.ctx.on('llm/adapters-updated', async () => {
+        const snapshot = await catalogs.refresh()
+        await this.publishCatalogs(snapshot)
+      }))
+      const endpoint = new LoopbackJsonRpcServer(this.config.stateRoot, this.config.maxFrameBytes, this)
+      this.endpoint = endpoint
+      await endpoint.start()
+    } catch (error: unknown) {
+      await this.shutdownCore('service-init-failed')
+      throw error
+    }
   }
 
   /** Dispatch one concurrent JSON-RPC request with duplicate-ID protection. */
@@ -258,7 +268,6 @@ export class AgentsAnywhereBridgeService extends Service implements LoopbackServ
             storageMode: 'dsh-native',
             sameSessionWriterLimit: 1,
             crossProcessWriterExclusion: false,
-            profile: 'web',
           },
         }
       case 'runtime.getCapabilities':
@@ -407,9 +416,9 @@ export class AgentsAnywhereBridgeService extends Service implements LoopbackServ
     this.connectorId = connectorId
     this.initialized = true
     const catalogs = await this.requireCatalogs().current()
-    setImmediate(() => {
-      void this.publishCatalogs(catalogs)
-        .then(() => this.notify('runtime.capabilities.update', runtimeCapabilitiesPayload()))
+    this.runBackground('initial catalog publication', async () => {
+      await this.publishCatalogs(catalogs)
+      await this.notify('runtime.capabilities.update', runtimeCapabilitiesPayload())
     })
     return {
       identity: {
@@ -450,21 +459,40 @@ export class AgentsAnywhereBridgeService extends Service implements LoopbackServ
     })
   }
 
+  private runBackground(label: string, operation: () => Promise<void>): void {
+    setImmediate(() => {
+      void operation().catch((error: unknown) => {
+        this.ctx.logger.warn(`Agents Anywhere bridge ${label} failed: ${errorMessage(error)}`)
+      })
+    })
+  }
+
   private shutdownCore(reason: string): Promise<Record<string, unknown>> {
     if (this.shutdownPromise !== undefined) return this.shutdownPromise
     this.shuttingDown = true
     for (const controller of this.activeRequests.values()) controller.abort(new Error(`bridge shutdown: ${reason}`))
     const operation = (async (): Promise<Record<string, unknown>> => {
-      await this.interactions?.cancelAll()
+      this.disposeRegistrations?.()
+      this.disposeRegistrations = undefined
+      let cleanupFailed = false
+      await this.interactions?.cancelAll().catch((error: unknown) => {
+        cleanupFailed = true
+        this.ctx.logger.warn(`Agents Anywhere bridge interaction cleanup failed: ${errorMessage(error)}`)
+      })
       const result = await withDeadline(
         this.sessions?.shutdown() ?? Promise.resolve({ disposedSessions: 0, failedSessions: 0 }),
         this.config.shutdownTimeoutMs,
-      ).catch(() => ({ disposedSessions: 0, failedSessions: 1 }))
-      this.disposeRegistrations?.()
-      this.disposeRegistrations = undefined
-      await this.endpoint?.stop()
+      ).catch((error: unknown) => {
+        cleanupFailed = true
+        this.ctx.logger.warn(`Agents Anywhere bridge Session cleanup failed: ${errorMessage(error)}`)
+        return { disposedSessions: 0, failedSessions: 1 }
+      })
+      await this.endpoint?.stop().catch((error: unknown) => {
+        cleanupFailed = true
+        this.ctx.logger.warn(`Agents Anywhere bridge endpoint cleanup failed: ${errorMessage(error)}`)
+      })
       this.endpoint = undefined
-      return { ok: result.failedSessions === 0, reason, ...result }
+      return { ok: result.failedSessions === 0 && !cleanupFailed, reason, ...result }
     })()
     this.shutdownPromise = operation
     return operation
@@ -636,6 +664,10 @@ function once(operation: () => void): () => void {
     called = true
     operation()
   }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 export default AgentsAnywhereBridgeService

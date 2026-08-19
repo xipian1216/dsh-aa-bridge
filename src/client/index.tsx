@@ -2,43 +2,60 @@
 
 import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
 import type { SessionListState } from '@deepseek-ai/dsh-client-runtime/client'
+import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { useState, type CSSProperties } from 'react'
+import { en, zh, type AgentsAnywhereBridgeLocaleKey } from './locales.js'
+
+declare module '@deepseek-ai/dsh-client-ui-slots' {
+  interface LocaleNamespaceMap {
+    'agents-anywhere-bridge': AgentsAnywhereBridgeLocaleKey
+  }
+}
+
+const LOCALE_NS = 'agents-anywhere-bridge'
 
 /** Client services required by the status entry. */
-export const inject = ['slots', 'sessions']
+export const inject = ['slots', 'sessions', 'locale']
 
 /** Register a visible AA Bridge status control in the global Web shell. */
 export function apply(ctx: ClientContext): void {
+  ctx.effect(() => ctx.locale.register(LOCALE_NS, { zh, en }), 'agentsAnywhereBridge: dictionaries')
   ctx.slots.inject('shell.overlay', () => ctx.slots.register({
     name: 'shell.overlay',
     id: 'agents-anywhere-bridge',
     order: 80,
-  }, (props: StatusProps) => <AgentsAnywhereBridgeStatus ctx={ctx} {...props} />))
+    locale: LOCALE_NS,
+  }, AgentsAnywhereBridgeStatus))
 }
 
 interface StatusProps {
   useSessions<T>(selector: (state: SessionListState) => T): T
+  t: TranslateNS<typeof LOCALE_NS>
 }
 
-function AgentsAnywhereBridgeStatus({ useSessions }: StatusProps & { ctx: ClientContext }): JSX.Element {
+function AgentsAnywhereBridgeStatus({ useSessions, t }: StatusProps): JSX.Element {
   const [open, setOpen] = useState(false)
   const sessionId = useSessions(state => state.current)
   return (
     <aside style={shellStyle} data-agents-anywhere-bridge="">
       {open && (
-        <section style={panelStyle} role="status" aria-label="Agents Anywhere Bridge 状态">
+        <section style={panelStyle} role="status" aria-label={t('aria.status')}>
           <strong style={titleStyle}>Agents Anywhere Bridge</strong>
-          <span style={copyStyle}>SDK 服务已由 DSH Web 托管</span>
-          <span style={hintStyle}>Agents Anywhere Connector 通过本机端点连接此进程。</span>
-          <span style={hintStyle}>{sessionId === undefined ? '当前未选择会话。' : `当前会话：${sessionId}`}</span>
+          <span style={copyStyle}>{t('status.loaded')}</span>
+          <span style={hintStyle}>{t('status.endpoint')}</span>
+          <span style={hintStyle}>{sessionId === undefined
+            ? t('session.none')
+            : t('session.current', { sessionId })}</span>
         </section>
       )}
       <button
         type="button"
         style={buttonStyle}
         aria-expanded={open}
-        aria-label="打开 Agents Anywhere Bridge 状态"
+        aria-label={t('aria.open')}
         onClick={() => { setOpen(value => !value) }}
       >
         <span style={dotStyle} aria-hidden="true" />
@@ -96,6 +113,6 @@ const dotStyle: CSSProperties = {
   width: 8,
   height: 8,
   borderRadius: '50%',
-  background: '#3fb950',
-  boxShadow: '0 0 0 3px rgba(63, 185, 80, 0.14)',
+  background: '#58a6ff',
+  boxShadow: '0 0 0 3px rgba(88, 166, 255, 0.14)',
 }

@@ -9,6 +9,15 @@ DSH Browser                                      ↗
 
 插件不启动第二个 DSH 进程，不需要 `aa` profile，也不依赖 `@deepseek-ai/dsh-session-control`。
 
+## 版本兼容性
+
+| Bridge 版本 | DSH 版本 | 状态 |
+| --- | --- | --- |
+| `v0.2.x` | `0.1.0-rc.7` | 当前维护基线 |
+| `v0.1.0` | `0.1.0-rc.6` | 保留给 rc.6 用户 |
+
+两个版本不承诺交叉兼容。安装前可用 `dsh --version` 确认 DSH 版本；rc.7 用户应固定安装 `v0.2.0`。
+
 ## 功能
 
 - 通过有版本的 JSON-RPC API 暴露 Session、Turn、Timeline、模型、权限、命令、取消和交互能力。
@@ -34,12 +43,20 @@ pnpm verify
 
 ## 本地安装
 
-只安装到 `web` profile：
+普通 `dsh web` 只需安装到承载 Web 的 profile，例如 `web`：
 
 ```bash
 dsh plugin --profile web add /absolute/path/to/aa-plugin
 dsh web
 ```
+
+DSH Desktop 使用相同的插件包，不需要 Desktop 专用构建，也不需要插件访问 Desktop/Electron 私有接口。先在 Desktop 中切换到一个可运行 Web 的当前 profile，然后在该 profile 的专用终端安装；当前 profile 为 `web` 时执行：
+
+```bash
+dsh plugin --profile web add /absolute/path/to/aa-plugin
+```
+
+不要同时在两个使用相同 `DSH_HOME` 的 DSH Web/Desktop 进程中启动 Bridge。一个 `DSH_HOME` 只允许一个存活的 endpoint owner；第二个进程会明确报错，已确认失效的旧 descriptor 会在启动时自动回收。
 
 插件启动后会在以下位置写入 Connector 发现文件：
 
@@ -54,11 +71,19 @@ $DSH_HOME/agents-anywhere/bridge/endpoint.json
 发布版本后，用户执行：
 
 ```bash
-dsh plugin --profile web add github:xipian1216/dsh-aa-bridge#v0.1.0
+dsh plugin --profile web add github:xipian1216/dsh-aa-bridge#v0.2.0
 dsh web
 ```
 
 固定 tag 或 commit 可以避免上游更新导致未审查代码在下次安装时变化。
+
+如果 Desktop 当前使用的不是 `web`，把命令中的 profile 名替换为 Desktop 当前 profile。插件只需要安装到实际承载 Web 的那个 profile，不需要再安装到 `aa` profile。
+
+停止对应的 DSH Web/Desktop 进程后，按包名移除：
+
+```bash
+dsh plugin --profile web remove @agents-anywhere/dsh-bridge
+```
 
 ## Agents Anywhere 配置
 
@@ -89,6 +114,7 @@ pnpm pack --dry-run
 
 - 仅支持同一机器、同一操作系统用户。
 - 一次只接受一个 Connector 连接。
+- 同一个 `DSH_HOME` 同时只允许一个 Bridge endpoint owner；需要并行启动多个 DSH Web 时必须使用不同的 `DSH_HOME`。
 - 不支持跨主机共识、网络分区接管或多个 DSH 进程合并同一 Session 日志。
 - 当前协议不支持图片和普通文件附件。
 - DSH Web 的当前选中 Session 是浏览器本地状态，Host bridge 不会暴露空白占位会话；空白会话开始第一个 turn 后才进入 AA Active。

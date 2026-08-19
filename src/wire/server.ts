@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { BridgeError } from './errors.js'
 import { StdioJsonRpcTransport, type TransportHandler } from './transport.js'
 import type { JsonRpcNotification, JsonRpcRequest } from './types.js'
-import { readOptionalJson, removeFile, writeJsonAtomic } from '../persistence/files.js'
+import { readOptionalJson, removeFile, writeJsonNoClobber } from '../persistence/files.js'
 
 const ENDPOINT_VERSION = 1
 
@@ -50,7 +50,7 @@ export class LoopbackJsonRpcServer {
     this.endpointPath = join(stateRoot, 'endpoint.json')
   }
 
-  /** Bind an ephemeral loopback port and atomically publish its authenticated descriptor. */
+  /** Bind an ephemeral loopback port and exclusively publish its authenticated descriptor. */
   async start(): Promise<BridgeEndpoint> {
     if (this.server !== undefined) throw new Error('agents-anywhere bridge endpoint is already started')
     await mkdir(this.stateRoot, { recursive: true, mode: 0o700 })
@@ -74,8 +74,14 @@ export class LoopbackJsonRpcServer {
       token: this.token,
       pid: process.pid,
     }
-    await writeJsonAtomic(this.endpointPath, endpoint)
-    return endpoint
+    try {
+      await this.publishEndpoint(endpoint)
+      return endpoint
+    } catch (error: unknown) {
+      this.server = undefined
+      await closeServer(server)
+      throw error
+    }
   }
 
   /** Send one notification to the initialized Connector connection. */
@@ -124,6 +130,23 @@ export class LoopbackJsonRpcServer {
     transport.start()
   }
 
+  private async publishEndpoint(endpoint: BridgeEndpoint): Promise<void> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (await writeJsonNoClobber(this.endpointPath, endpoint) === 'created') return
+      const existing = await readOptionalJson<unknown>(this.endpointPath)
+      if (!isBridgeEndpoint(existing)) {
+        throw new Error(`agents-anywhere bridge endpoint already exists but is not a valid descriptor: ${this.endpointPath}`)
+      }
+      if (processIsAlive(existing.pid)) {
+        throw new Error(`agents-anywhere bridge endpoint is already owned by live process ${existing.pid}`)
+      }
+      const current = await readOptionalJson<unknown>(this.endpointPath)
+      if (!sameEndpointOwner(current, existing)) continue
+      await removeFile(this.endpointPath)
+    }
+    throw new Error('agents-anywhere bridge endpoint ownership changed while reclaiming a stale descriptor')
+  }
+
   private async request(connection: ActiveConnection, frame: JsonRpcRequest): Promise<unknown> {
     if (!connection.authenticated) {
       if (frame.method !== 'initialize' || frame.params.authToken !== this.token) {
@@ -166,4 +189,26 @@ function isBridgeEndpoint(value: unknown): value is BridgeEndpoint {
     && typeof endpoint.token === 'string'
     && endpoint.token.length > 0
     && Number.isSafeInteger(endpoint.pid)
+}
+
+function sameEndpointOwner(value: unknown, expected: BridgeEndpoint): boolean {
+  return isBridgeEndpoint(value) && value.pid === expected.pid && value.token === expected.token
+}
+
+function processIsAlive(pid: number): boolean {
+  if (pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error: unknown) {
+    return isNodeError(error, 'EPERM')
+  }
+}
+
+function isNodeError(error: unknown, code: string): error is NodeJS.ErrnoException {
+  return error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === code
+}
+
+function closeServer(server: Server): Promise<void> {
+  return new Promise<void>((resolve, reject) => server.close(error => error === undefined ? resolve() : reject(error)))
 }
