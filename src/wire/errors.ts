@@ -55,6 +55,9 @@ export interface BridgeErrorData {
   details?: string | {
     ownership: 'borrowed'
     selectionKind: 'model'
+  } | {
+    operation: 'workspace-attach'
+    workspacePath: string
   }
 }
 

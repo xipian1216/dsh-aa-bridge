@@ -36,6 +36,8 @@ export declare class MetadataStore {
     bindingForPlatform(platformSessionId: string): BindingRecord | undefined;
     /** Resolve an existing binding by DSH Session ID. */
     bindingForExternal(externalSessionId: string): BindingRecord | undefined;
+    /** Snapshot every durable AA-to-DSH binding for bounded reconciliation. */
+    bindings(): BindingRecord[];
     /** Create a binding once, rejecting either-direction conflicts. */
     bind(platformSessionId: string, externalSessionId: string): Promise<BindingRecord>;
     private bindCore;

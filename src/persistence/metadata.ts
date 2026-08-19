@@ -80,6 +80,11 @@ export class MetadataStore {
     return this.bindingsByExternal.get(externalSessionId)
   }
 
+  /** Snapshot every durable AA-to-DSH binding for bounded reconciliation. */
+  bindings(): BindingRecord[] {
+    return [...this.bindingsByPlatform.values()]
+  }
+
   /** Create a binding once, rejecting either-direction conflicts. */
   async bind(platformSessionId: string, externalSessionId: string): Promise<BindingRecord> {
     let result: BindingRecord | undefined

@@ -9,6 +9,9 @@ export interface BridgeErrorData {
     details?: string | {
         ownership: 'borrowed';
         selectionKind: 'model';
+    } | {
+        operation: 'workspace-attach';
+        workspacePath: string;
     };
 }
 /** Error whose public fields are safe to serialize to the Connector. */

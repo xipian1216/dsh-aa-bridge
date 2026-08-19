@@ -310,6 +310,7 @@ export class SessionManager {
     if (reservation.committed && existingSnapshot !== undefined) {
       await this.verifyCommittedCreate(operation.sessionId, operation.clientMessageId, operation.content, existingSnapshot.header.id, signal)
       await this.metadata.bind(operation.sessionId, externalSessionId)
+      await this.ensureWorkspaceMembership(operation.sessionId, existingSnapshot.header)
       return receipt(operation.sessionId, externalSessionId, operation.clientMessageId, true)
     }
     const model = await this.requestedModel(operation.selections)
@@ -350,6 +351,7 @@ export class SessionManager {
         }
         await this.metadata.bind(operation.sessionId, externalSessionId)
         const submission = await this.submitMessage(controller, 'create', operation.content, operation.clientMessageId, false)
+        await this.ensureWorkspaceMembership(operation.sessionId, agent.session.header)
         await this.metadata.commitCreation(reservation)
         const snapshot = (await this.ctx.sessionPersistence.listSnapshots())
           .find(item => String(item.header.id) === externalSessionId)
@@ -372,6 +374,43 @@ export class SessionManager {
         throw error
       }
     })
+  }
+
+  /** Backfill only historical bridge-created Sessions that remain ungrouped. */
+  async backfillWorkspaceMembership(signal?: AbortSignal): Promise<{
+    attachedSessions: number
+    skippedSessions: number
+    failedSessions: number
+  }> {
+    const snapshots = await this.ctx.sessionPersistence.listSnapshots(signal)
+    const byId = new Map(snapshots.map(snapshot => [String(snapshot.header.id), snapshot.header]))
+    const candidates = this.metadata.bindings()
+      .filter(binding => binding.externalSessionId.startsWith('aa-'))
+      .flatMap(binding => {
+        const header = byId.get(binding.externalSessionId)
+        return header === undefined ? [] : [{ binding, header }]
+      })
+      .sort((left, right) => left.header.createdAt - right.header.createdAt
+        || left.binding.externalSessionId.localeCompare(right.binding.externalSessionId))
+    let attachedSessions = 0
+    let skippedSessions = 0
+    let failedSessions = 0
+    for (const { binding, header } of candidates) {
+      if (header.cwd === undefined || this.workspaceContains(header.id)) {
+        skippedSessions += 1
+        continue
+      }
+      try {
+        await this.ensureWorkspaceMembership(binding.platformSessionId, header)
+        attachedSessions += 1
+      } catch (error: unknown) {
+        failedSessions += 1
+        this.ctx.logger.warn(
+          `agents-anywhere bridge could not backfill workspace membership for Session ${header.id}: ${errorMessage(error)}`,
+        )
+      }
+    }
+    return { attachedSessions, skippedSessions, failedSessions }
   }
 
   /** Start one ordinary follow-up turn on an idle Session. */
@@ -1044,6 +1083,25 @@ export class SessionManager {
     }
   }
 
+  private workspaceContains(sessionId: SessionId): boolean {
+    return this.ctx.workspaceRegistry.list().some(workspace => workspace.sessionIds.includes(sessionId))
+  }
+
+  private async ensureWorkspaceMembership(platformSessionId: string, header: SessionHeader): Promise<void> {
+    const cwd = header.cwd
+    if (cwd === undefined) {
+      throw workspaceAttachFailure(platformSessionId, header.id, '', new Error('Session header has no cwd'))
+    }
+    try {
+      const workspace = await this.ctx.workspaceRegistry.resolveByPath(cwd)
+        ?? await this.ctx.workspaceRegistry.create(cwd)
+      await workspace.attachSession(header.id)
+    } catch (error: unknown) {
+      if (error instanceof BridgeError) throw error
+      throw workspaceAttachFailure(platformSessionId, header.id, cwd, error)
+    }
+  }
+
   private async reconcileAttachedSelections(controller: SessionController): Promise<void> {
     const agent = controller.agent
     if (agent === undefined || this.ctx.agents.get(agent.id) !== agent) return
@@ -1254,6 +1312,29 @@ interface CursorValue {
 
 function invalidCursor(): BridgeError {
   return new BridgeError('INVALID_PARAMS', 'Session cursor is invalid.', { retryable: false })
+}
+
+function workspaceAttachFailure(
+  platformSessionId: string,
+  externalSessionId: SessionId,
+  workspacePath: string,
+  cause: unknown,
+): BridgeError {
+  return new BridgeError(
+    'PERSISTENCE_ERROR',
+    'The DSH Session was created but its Workspace membership could not be persisted.',
+    {
+      retryable: true,
+      sessionId: platformSessionId,
+      externalSessionId: String(externalSessionId),
+      details: { operation: 'workspace-attach', workspacePath },
+    },
+    { cause },
+  )
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 async function validateWorkspace(value: string): Promise<string> {

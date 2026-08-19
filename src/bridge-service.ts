@@ -155,6 +155,12 @@ export class AgentsAnywhereBridgeService extends Service implements LoopbackServ
         () => undefined,
         () => undefined,
       )
+      const workspaceBackfill = await sessions.backfillWorkspaceMembership()
+      if (workspaceBackfill.failedSessions > 0) {
+        this.ctx.logger.warn(
+          `Agents Anywhere bridge workspace backfill left ${workspaceBackfill.failedSessions} Session(s) ungrouped.`,
+        )
+      }
       const interactions = new InteractionManager(
         this.ctx,
         this.config.maxPendingInteractions,

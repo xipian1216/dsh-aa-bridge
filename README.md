@@ -24,6 +24,7 @@ DSH Browser                                      ↗
 - Connector 与浏览器共享 DSH Web 进程中的 Session 日志、Agent registry 和操作队列。
 - 插件创建或恢复的 Agent 支持切换模型与推理强度；借用 Desktop 已有 Agent 时只接受相同模型的幂等选择，实际变更会明确返回 `UNSUPPORTED_OPERATION`。
 - 权限选择通过 DSH `permissionPresets` 写入真实 Session，owned 与 borrowed Agent 使用同一条持久化路径。
+- AA 创建 Session 时会按 canonical cwd 创建或复用 DSH Workspace，并将 Session 幂等登记到该 Workspace；历史未分组的 `aa-*` Session 会在 Bridge 启动时安全回填。
 - Session 名册携带 DSH Desktop 可见性：本地归档、尚未开始 turn 的空白会话和 subagent 会话在 AA 中进入 Archived，普通会话进入 Active。
 - 写操作按 Session 串行执行，并使用稳定的 client message ID 处理重试。
 - Connector 断开后 DSH Web 与实时 Session 继续运行，Connector 可以重新连接。

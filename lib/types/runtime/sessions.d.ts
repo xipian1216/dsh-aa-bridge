@@ -87,6 +87,12 @@ export declare class SessionManager {
         cwd: string;
         attachments: unknown[];
     }, signal?: AbortSignal): Promise<Record<string, unknown>>;
+    /** Backfill only historical bridge-created Sessions that remain ungrouped. */
+    backfillWorkspaceMembership(signal?: AbortSignal): Promise<{
+        attachedSessions: number;
+        skippedSessions: number;
+        failedSessions: number;
+    }>;
     /** Start one ordinary follow-up turn on an idle Session. */
     startTurn(operation: MessageOperation & {
         externalSessionId: string;
@@ -173,6 +179,8 @@ export declare class SessionManager {
     private requestedModel;
     private requestedPermission;
     private selectionFromEvents;
+    private workspaceContains;
+    private ensureWorkspaceMembership;
     private reconcileAttachedSelections;
     private reconcileLiveSelections;
     private ensureBinding;
