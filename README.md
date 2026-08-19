@@ -9,6 +9,10 @@ DSH Browser                                      ↗
 
 插件不启动第二个 DSH 进程，不需要 `aa` profile，也不依赖 `@deepseek-ai/dsh-session-control`。
 
+## 关于 Agents Anywhere
+
+本插件由 [Agents Anywhere](https://github.com/anywhere-labs/Agents-Anywhere) 项目提供并维护，是 Agents Anywhere Connector 对接 DeepSeek Harness 的配套 Runtime Bridge。Agents Anywhere 让用户通过 Web 或移动端查看和管理运行在自己设备上的编程 Agent Session；本插件负责把 DSH 的 Session、Timeline、审批和运行时控制能力提供给 Agents Anywhere，代码和 DSH 运行环境仍保留在用户自己的设备上。
+
 ## 版本兼容性
 
 | Bridge 版本 | DSH 版本 | 状态 |
