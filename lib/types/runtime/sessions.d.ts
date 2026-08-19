@@ -169,9 +169,12 @@ export declare class SessionManager {
     private resume;
     private submitMessage;
     private applySelections;
+    private applyResolvedSelections;
     private requestedModel;
     private requestedPermission;
     private selectionFromEvents;
+    private reconcileAttachedSelections;
+    private reconcileLiveSelections;
     private ensureBinding;
     private metaFor;
     private archivedSessionIds;

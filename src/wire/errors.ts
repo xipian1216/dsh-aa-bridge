@@ -52,7 +52,10 @@ export interface BridgeErrorData {
   retryable: boolean
   sessionId?: string
   externalSessionId?: string
-  details?: string
+  details?: string | {
+    ownership: 'borrowed'
+    selectionKind: 'model'
+  }
 }
 
 /** Error whose public fields are safe to serialize to the Connector. */

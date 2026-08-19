@@ -130,6 +130,7 @@ export class SessionManager {
       if (controller === undefined) return
       controller.localAppendsSinceRevision += 1
       return Promise.all([
+        this.reconcileLiveSelections(controller, session.events),
         this.publishEvent(controller, session.header, session.events, event),
         this.publishReplicaEvent(controller.agent, session.id, event),
       ]).then(() => undefined)
@@ -253,6 +254,7 @@ export class SessionManager {
     await this.ensureBinding(platformSessionId, externalSessionId)
     const controller = this.controllers.get(SessionId(externalSessionId))
       ?? await this.coldController(platformSessionId, externalSessionId, signal)
+    await this.reconcileAttachedSelections(controller)
     const state = controller.state()
     return state === undefined ? null : state as unknown as Record<string, unknown>
   }
@@ -272,6 +274,7 @@ export class SessionManager {
     await this.ensureBinding(platformSessionId, externalSessionId)
     const controller = this.controllers.get(SessionId(externalSessionId))
       ?? await this.coldController(platformSessionId, externalSessionId, signal)
+    await this.reconcileAttachedSelections(controller)
     const state = controller.state()
     if (state === undefined) throw new Error(`Session ${externalSessionId} lost its AA binding`)
     return {
@@ -343,7 +346,7 @@ export class SessionManager {
         const agent = controller.requireLive(id => this.ctx.agents.get(id))
         if (this.ctx.permissionPresets.current(agent.session.events) !== permission) {
           this.ctx.permissionPresets.set(agent.session, permission)
-          controller.permissionSelectionId = permissionSelectionId(permission)
+          await controller.updateSelections(undefined, permissionSelectionId(permission))
         }
         await this.metadata.bind(operation.sessionId, externalSessionId)
         const submission = await this.submitMessage(controller, 'create', operation.content, operation.clientMessageId, false)
@@ -446,6 +449,7 @@ export class SessionManager {
       await this.applySelections(controller, selections)
       await this.ctx.sessions.flush(agent.session)
       await this.observeRevision(controller, signal)
+      await this.reconcileAttachedSelections(controller)
       return { ok: true, selections: controller.state()?.selections }
     })
   }
@@ -627,6 +631,7 @@ export class SessionManager {
     }
     const controller = this.controllers.get(payload.sessionId)
       ?? await this.coldController(binding.platformSessionId, String(payload.sessionId))
+    await this.reconcileLiveSelections(controller, history.events)
     await this.publishEvent(controller, history.header, history.events, payload.event)
   }
 
@@ -782,8 +787,10 @@ export class SessionManager {
     return controller.enqueue(async () => {
       await this.resume(controller)
       const selected = await this.catalogs.resolveModel(modelSelectionId(selection))
-      await controller.updateModel(selected)
-      return { selected: { ...selected } }
+      await this.applyResolvedSelections(controller, selected, undefined)
+      const current = controller.selection.current
+      if (current === undefined) throw new Error('Session controller has no model selection')
+      return { selected: { ...current } }
     })
   }
 
@@ -902,21 +909,27 @@ export class SessionManager {
 
   private async resume(controller: SessionController, signal?: AbortSignal): Promise<Agent> {
     if (controller.agent !== undefined) {
+      let agent: Agent | undefined
       try {
-        return controller.requireLive(id => this.ctx.agents.get(id))
+        agent = controller.requireLive(id => this.ctx.agents.get(id))
       } catch (error: unknown) {
         await controller.detachStale()
         if (!(error instanceof BridgeError)) throw error
+      }
+      if (agent !== undefined) {
+        await this.reconcileLiveSelections(controller, agent.session.events)
+        return agent
       }
     }
     if (controller.status === 'error') {
       const inspection = await this.ctx.sessionPersistence.inspect(controller.externalSessionId, signal)
       controller.selection.current = await this.selectionFromEvents(inspection.events)
-      controller.permissionSelectionId = this.catalogs.permissionFor(inspection.events)
+      await controller.observeSelections(undefined, this.catalogs.permissionFor(inspection.events))
     }
     const existing = this.ctx.agents.get(controller.externalSessionId)
     if (existing !== undefined) {
       controller.attachBorrowed(existing)
+      await this.reconcileLiveSelections(controller, existing.session.events)
       const snapshot = (await this.ctx.sessionPersistence.listSnapshots(signal))
         .find(item => item.header.id === controller.externalSessionId)
       controller.lastObservedRevision = snapshot?.revision
@@ -992,12 +1005,23 @@ export class SessionManager {
     if (selections === undefined) return
     const model = selections.model === undefined ? undefined : await this.catalogs.resolveModel(selections.model)
     const permission = selections.permission === undefined ? undefined : await this.catalogs.resolvePermission(selections.permission)
+    await this.applyResolvedSelections(controller, model, permission)
+  }
+
+  private async applyResolvedSelections(
+    controller: SessionController,
+    model: ModelSelection | undefined,
+    permission: string | undefined,
+  ): Promise<void> {
+    if (model !== undefined) controller.assertModelUpdate(model)
     const agent = controller.requireLive(id => this.ctx.agents.get(id))
-    if (model !== undefined) await controller.updateModel(model)
     if (permission !== undefined) {
       this.ctx.permissionPresets.set(agent.session, permission)
-      await controller.updatePermission(permissionSelectionId(permission))
     }
+    await controller.updateSelections(
+      model,
+      permission === undefined ? undefined : permissionSelectionId(permission),
+    )
   }
 
   private async requestedModel(selections: RequestedSelections | undefined): Promise<ModelSelection> {
@@ -1018,6 +1042,17 @@ export class SessionManager {
       model: config.model,
       ...(config.reasoningEffort === undefined ? {} : { reasoningEffort: config.reasoningEffort }),
     }
+  }
+
+  private async reconcileAttachedSelections(controller: SessionController): Promise<void> {
+    const agent = controller.agent
+    if (agent === undefined || this.ctx.agents.get(agent.id) !== agent) return
+    await this.reconcileLiveSelections(controller, agent.session.events)
+  }
+
+  private async reconcileLiveSelections(controller: SessionController, events: readonly SessionEvent[]): Promise<void> {
+    const model = controller.ownership === 'owned' ? undefined : await this.selectionFromEvents(events)
+    await controller.observeSelections(model, this.catalogs.permissionFor(events))
   }
 
   private async ensureBinding(platformSessionId: string, externalSessionId: string): Promise<void> {

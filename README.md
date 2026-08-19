@@ -22,6 +22,8 @@ DSH Browser                                      ↗
 
 - 通过有版本的 JSON-RPC API 暴露 Session、Turn、Timeline、模型、权限、命令、取消和交互能力。
 - Connector 与浏览器共享 DSH Web 进程中的 Session 日志、Agent registry 和操作队列。
+- 插件创建或恢复的 Agent 支持切换模型与推理强度；借用 Desktop 已有 Agent 时只接受相同模型的幂等选择，实际变更会明确返回 `UNSUPPORTED_OPERATION`。
+- 权限选择通过 DSH `permissionPresets` 写入真实 Session，owned 与 borrowed Agent 使用同一条持久化路径。
 - Session 名册携带 DSH Desktop 可见性：本地归档、尚未开始 turn 的空白会话和 subagent 会话在 AA 中进入 Archived，普通会话进入 Active。
 - 写操作按 Session 串行执行，并使用稳定的 client message ID 处理重试。
 - Connector 断开后 DSH Web 与实时 Session 继续运行，Connector 可以重新连接。
@@ -117,6 +119,7 @@ pnpm pack --dry-run
 - 同一个 `DSH_HOME` 同时只允许一个 Bridge endpoint owner；需要并行启动多个 DSH Web 时必须使用不同的 `DSH_HOME`。
 - 不支持跨主机共识、网络分区接管或多个 DSH 进程合并同一 Session 日志。
 - 当前协议不支持图片和普通文件附件。
+- DSH rc.7 没有公开 Desktop live Agent 的 canonical model-selection handle，因此 borrowed Session 无法从插件切换 provider、model 或 reasoning effort；插件会拒绝变化值，不会回显虚假成功。Desktop 完成下一次请求后，AA 会从真实 `request/header` 读取其有效选择。
 - DSH Web 的当前选中 Session 是浏览器本地状态，Host bridge 不会暴露空白占位会话；空白会话开始第一个 turn 后才进入 AA Active。
 - AA 当前不会根据后续的 `hidden=false` 自动取消已有归档；已在 AA 中归档的普通会话需要手动取消归档一次。
 - 多客户端 user-question 镜像只在目标 DSH 提供 observer 扩展时启用；普通 Web 仍可处理原生问题。

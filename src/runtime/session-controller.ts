@@ -9,6 +9,9 @@ import { BridgeError } from '../wire/errors.js'
 /** State change callback owned by the Session registry. */
 export type ControllerStateListener = (controller: SessionController) => void | Promise<void>
 
+/** Whether the bridge owns the live Agent's mutable model-selection reference. */
+export type AgentOwnership = 'detached' | 'owned' | 'borrowed'
+
 /** Process-local owner of one DSH Session's serialization and live Agent handle. */
 export class SessionController {
   readonly selection: ModelSelectionRef
@@ -21,6 +24,7 @@ export class SessionController {
   private serialTail: Promise<void> = Promise.resolve()
   private stateRevision = 0
   private currentStatus: RuntimeStatus = 'idle'
+  private currentOwnership: AgentOwnership = 'detached'
 
   /**
    * @param externalSessionId - Branded DSH Session identity.
@@ -44,6 +48,11 @@ export class SessionController {
     return this.currentStatus
   }
 
+  /** Current relationship to the live Agent and its model-selection owner. */
+  get ownership(): AgentOwnership {
+    return this.currentOwnership
+  }
+
   /** Run one Session operation after all earlier operations settle. */
   enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const run = this.serialTail.then(operation, operation)
@@ -62,6 +71,7 @@ export class SessionController {
       throw new Error(`Session ${this.externalSessionId} already has a live Agent`)
     }
     this.handle = handle
+    this.currentOwnership = 'owned'
   }
 
   /** Observe an Agent owned by another Consumer in this same process. */
@@ -71,6 +81,7 @@ export class SessionController {
       throw new Error(`Session ${this.externalSessionId} already has a different live Agent`)
     }
     this.borrowedAgent = agent
+    this.currentOwnership = 'borrowed'
   }
 
   /** Exact live Agent currently controlled in this process. */
@@ -90,15 +101,39 @@ export class SessionController {
     return agent
   }
 
-  /** Update model routing for the next step. */
-  async updateModel(selection: ModelSelection): Promise<void> {
-    this.selection.current = selection
+  /** Reject model changes that cannot reach a borrowed Agent's private owner ref. */
+  assertModelUpdate(selection: ModelSelection): void {
+    if (this.currentOwnership !== 'borrowed' || sameModelSelection(this.selection.current, selection)) return
+    throw new BridgeError(
+      'UNSUPPORTED_OPERATION',
+      'The borrowed DSH Agent model selection is owned by DSH Web and cannot be changed through bridge protocol 1.0.',
+      {
+        retryable: false,
+        ...(this.platformSessionId === undefined ? {} : { sessionId: this.platformSessionId }),
+        externalSessionId: String(this.externalSessionId),
+        details: { ownership: 'borrowed', selectionKind: 'model' },
+      },
+    )
+  }
+
+  /** Commit already validated selections and publish at most one state revision. */
+  async updateSelections(model?: ModelSelection, permissionSelectionId?: string): Promise<void> {
+    if (model !== undefined) this.assertModelUpdate(model)
+    const modelChanged = model !== undefined && !sameModelSelection(this.selection.current, model)
+    const permissionChanged = permissionSelectionId !== undefined && this.permissionSelectionId !== permissionSelectionId
+    if (!modelChanged && !permissionChanged) return
+    if (modelChanged) this.selection.current = model
+    if (permissionChanged) this.permissionSelectionId = permissionSelectionId
     await this.publishState()
   }
 
-  /** Update the permission selection after the canonical DSH setter succeeds. */
-  async updatePermission(selectionId: string): Promise<void> {
-    this.permissionSelectionId = selectionId
+  /** Reconcile state observed from a live Session without claiming model ownership. */
+  async observeSelections(model: ModelSelection | undefined, permissionSelectionId: string): Promise<void> {
+    const modelChanged = model !== undefined && !sameModelSelection(this.selection.current, model)
+    const permissionChanged = this.permissionSelectionId !== permissionSelectionId
+    if (!modelChanged && !permissionChanged) return
+    if (modelChanged) this.selection.current = model
+    this.permissionSelectionId = permissionSelectionId
     await this.publishState()
   }
 
@@ -148,6 +183,7 @@ export class SessionController {
     const handle = this.handle
     this.handle = undefined
     this.borrowedAgent = undefined
+    this.currentOwnership = 'detached'
     await handle?.dispose()
   }
 
@@ -155,10 +191,21 @@ export class SessionController {
   async detachStale(): Promise<void> {
     this.handle = undefined
     this.borrowedAgent = undefined
+    this.currentOwnership = 'detached'
   }
 
   private async publishState(): Promise<void> {
     this.stateRevision += 1
     await this.onState(this)
   }
+}
+
+/** Exact equality for provider, model, and optional reasoning effort. */
+export function sameModelSelection(
+  left: ModelSelection | undefined,
+  right: ModelSelection | undefined,
+): boolean {
+  return left?.provider === right?.provider
+    && left?.model === right?.model
+    && left?.reasoningEffort === right?.reasoningEffort
 }

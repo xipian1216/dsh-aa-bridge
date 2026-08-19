@@ -4,6 +4,8 @@ import type { SessionPersistenceRevision } from '@deepseek-ai/dsh-session-persis
 import type { RuntimeStatus, SessionState } from '../wire/protocol.js';
 /** State change callback owned by the Session registry. */
 export type ControllerStateListener = (controller: SessionController) => void | Promise<void>;
+/** Whether the bridge owns the live Agent's mutable model-selection reference. */
+export type AgentOwnership = 'detached' | 'owned' | 'borrowed';
 /** Process-local owner of one DSH Session's serialization and live Agent handle. */
 export declare class SessionController {
     readonly externalSessionId: SessionId;
@@ -23,6 +25,7 @@ export declare class SessionController {
     private serialTail;
     private stateRevision;
     private currentStatus;
+    private currentOwnership;
     /**
      * @param externalSessionId - Branded DSH Session identity.
      * @param platformSessionId - Bound AA Session identity when known.
@@ -33,6 +36,8 @@ export declare class SessionController {
     constructor(externalSessionId: SessionId, platformSessionId: string | undefined, initialSelection: ModelSelection, permissionSelectionId: string, onState: ControllerStateListener);
     /** Current AA runtime status. */
     get status(): RuntimeStatus;
+    /** Current relationship to the live Agent and its model-selection owner. */
+    get ownership(): AgentOwnership;
     /** Run one Session operation after all earlier operations settle. */
     enqueue<T>(operation: () => Promise<T>): Promise<T>;
     /** Wait until every accepted serialized operation has settled. */
@@ -45,10 +50,12 @@ export declare class SessionController {
     get agent(): Agent | undefined;
     /** Return the exact retained live Agent or fail safely when it became stale. */
     requireLive(getAgent: (id: SessionId) => AgentHandle['agent'] | undefined): AgentHandle['agent'];
-    /** Update model routing for the next step. */
-    updateModel(selection: ModelSelection): Promise<void>;
-    /** Update the permission selection after the canonical DSH setter succeeds. */
-    updatePermission(selectionId: string): Promise<void>;
+    /** Reject model changes that cannot reach a borrowed Agent's private owner ref. */
+    assertModelUpdate(selection: ModelSelection): void;
+    /** Commit already validated selections and publish at most one state revision. */
+    updateSelections(model?: ModelSelection, permissionSelectionId?: string): Promise<void>;
+    /** Reconcile state observed from a live Session without claiming model ownership. */
+    observeSelections(model: ModelSelection | undefined, permissionSelectionId: string): Promise<void>;
     /** Enter a new state and publish only when it changed. */
     transition(status: RuntimeStatus, error?: {
         code: string;
@@ -66,3 +73,5 @@ export declare class SessionController {
     detachStale(): Promise<void>;
     private publishState;
 }
+/** Exact equality for provider, model, and optional reasoning effort. */
+export declare function sameModelSelection(left: ModelSelection | undefined, right: ModelSelection | undefined): boolean;
